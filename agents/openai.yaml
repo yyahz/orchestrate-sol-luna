@@ -1,0 +1,4 @@
+interface:
+  display_name: "Sol–Luna Delivery"
+  short_description: "Sol reviews while Standard or Fast Luna implements"
+  default_prompt: "Use $orchestrate-sol-luna to plan this change with Sol, ask me to choose Standard or Fast Luna Max, delegate bounded coding, and review the result."
