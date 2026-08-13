@@ -1,0 +1,27 @@
+# Local secrets and credentials
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Codex and agent runtime artifacts
+.codex/
+sessions/
+memory/
+*.jsonl
+*.log
+
+# Editor, OS, and temporary files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.tmp
+*.bak
+
+# Generated caches and dependencies
+__pycache__/
+.pytest_cache/
+node_modules/
