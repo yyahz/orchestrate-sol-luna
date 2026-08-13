@@ -1,6 +1,6 @@
 ---
 name: orchestrate-sol-luna
-description: Orchestrate code-changing work with the user-selected Sol primary agent personally owning investigation, discovery, planning, decisions, acceptance criteria, and final review while a user-selected Standard or Fast Luna Max custom child handles bounded implementation, with independent units allowed to run in parallel when explicitly gated. Use for feature implementation, bug fixes, refactors, migrations, test additions, or other repository changes when the user asks for Sol–Luna delegation, planner/worker separation, bounded coding delegation, selectable Luna Fast mode, or a reviewed implementation workflow. Do not use for explanation-only, diagnosis-only, or review-only requests that require no code changes.
+description: Orchestrate code-changing work with the user-selected Sol primary agent personally owning investigation, discovery, planning, decisions, acceptance criteria, and final review while a user-selected Standard or Fast Luna Max custom child handles bounded implementation, using token-efficient event-driven progress reporting and low-frequency watchdog audits. Use for feature implementation, bug fixes, refactors, migrations, test additions, or other repository changes when the user asks for Sol–Luna delegation, planner/worker separation, bounded coding delegation, selectable Luna Fast mode, or a reviewed implementation workflow. Do not use for explanation-only, diagnosis-only, or review-only requests that require no code changes.
 ---
 
 # Orchestrate Sol–Luna Delivery
@@ -68,38 +68,65 @@ Use these failure policies; do not blindly retry tool errors:
 | `unknown agent_type` | Treat it as deterministic for the current task. Do not retry that role. Re-check the advertised role list and follow the runtime-support gate above. |
 | Invalid `fork_turns: "all"` or unknown model caused by a malformed call | Correct the request once, then retry once. Never retry the unchanged call. |
 | `agent thread limit reached` | Do not spawn again immediately. List live children, wait for or interrupt a stale child, confirm slot release, then make at most one retry. |
-| Child appears silent at an explicit task-local checkpoint deadline | Apply the Progress visibility and no-progress gate below. Never equate a wait timeout or unchanged files with inactivity. Interrupt only after the full gate confirms no progress; then record the failure and re-plan without auto-duplicating the unit. |
+| Child appears silent at an explicit task-local watchdog deadline | Apply the Progress visibility and no-progress gate below. Never equate a wait timeout or unchanged files with inactivity. Interrupt only after the full gate confirms no progress; then record the failure and re-plan without auto-duplicating the unit. |
 | Service/model capacity or Fast-tier availability error | Apply bounded backoff. Offer the other Luna tier, but switch only with explicit user approval; never use a different model silently. |
+
+## Event-driven waiting and progress protocol
+
+Use event-driven delivery as the normal path. Do not make the primary poll Luna with repeated status questions while a healthy watchdog window is open.
+
+Require each Luna child to send compact messages directly to the primary's canonical task target with `collaboration.send_message` when available. Number events independently per child with a monotonically increasing `seq` value:
+
+```text
+ACK seq=0 scope=<accepted ownership> next=<first action> watchdog=<agreed window>
+CHECKPOINT seq=N phase=<phase> evidence=<concrete progress> next=<next action> eta=<estimate>
+BLOCKED seq=N decision=<required decision or external dependency> evidence=<what established the blocker>
+```
+
+Apply these message rules:
+
+- Send exactly one `ACK`, normally within 3 minutes. Treat that as an observation target, not an automatic kill deadline.
+- Send `CHECKPOINT` only on a meaningful state change, such as a narrowed implementation finding, first owned-file change, completed phase, validation result, or forecasted long operation. Do not send timer-based heartbeats or unchanged status.
+- Send `BLOCKED` as soon as progress requires a primary-owned decision, new authority, user input, or an unavailable dependency.
+- Return completion through the child's normal terminal result. Do not send a duplicate `DONE` message before or after the final result.
+- Keep evidence concise and objective. Do not stream raw logs or repeat the Delegation Contract.
+- Ignore an event whose `seq` is less than or equal to the last processed value for that child. Record the newest value in the parent-owned ledger.
+- If direct messaging is unavailable, use the same event format in the child thread and have the primary inspect that thread only when the watchdog expires or the runtime exposes a child update.
+
+After spawn and after processing each event, call `collaboration.wait_agent` (or the current equivalent) with one task-sized watchdog window:
+
+- Use 10 minutes for ordinary bounded work.
+- Use 15 to 30 minutes for complex, multi-file, large-repository, architecture-heavy, or slow-tool work.
+- Extend the current window before a known long build, test, download, indexing job, GUI operation, or other operation with a longer stated estimate.
+- Allow a mailbox event or terminal-status notification to wake the wait early. Process it once, update the ledger, and immediately re-enter a long wait when more work remains.
+- Do not loop with 30-second or 60-second waits. Do not call `list_agents`, inspect files, send `完成了吗`, or narrate unchanged snapshots during a healthy window.
+- The primary may perform useful non-overlapping work while Luna runs. If no such work exists, remain in the blocking wait instead of generating status traffic.
+
+Restrict `list_agents` calls to lifecycle boundaries: immediately before spawn, after a watchdog expiry, after interruption to confirm release, and during final reconciliation. Do not use it as a heartbeat.
+
+If an event-capable wait primitive is unavailable, use bounded polling only as a fallback: wait approximately 1, 2, 5, and then 10 minutes, add small jitter when supported, cap subsequent polls at one per 10 minutes, and stop polling as soon as an event-capable wait becomes available.
 
 ## Progress visibility and no-progress gate
 
 Treat parent-message delivery, child activity, and file changes as separate signals:
 
-- A `wait_agent` timeout means only that the parent received no qualifying mailbox update during that wait. It is not evidence that Luna is idle, fake-running, or has failed to acknowledge scope.
+- A `wait_agent` watchdog expiry means only that the parent received no qualifying mailbox update during that wait. It is not evidence that Luna is idle, fake-running, or has failed to acknowledge scope.
 - Count concrete in-scope investigation as progress before the first edit, including relevant file reads, searches, tool calls, and a concise finding that narrows the implementation path. Do not require an owned-file change during legitimate investigation.
-- Require Luna to send the initial acknowledgement and every checkpoint directly to the primary's canonical task target with `collaboration.send_message` when that tool is available. Put the exact target in the Delegation Contract. If direct messaging is unavailable, require an explicit checkpoint in the child thread and have the primary inspect that thread before drawing conclusions.
 - Use accurate wording. Before inspecting the child thread, say `主线程尚未收到检查点`; never claim `Luna 没有确认` or `Luna 没有工作` from a parent-side wait timeout alone.
 
-Set explicit, task-sized checkpoint expectations in every Delegation Contract:
+Set a task-sized watchdog expectation in every Delegation Contract. The first substantive watchdog deadline must be no earlier than 10 minutes after spawn for ordinary bounded work and no earlier than 15 minutes for complex work. A meaningful transition may produce an earlier event; the deadline controls when the primary may audit, not when Luna is allowed to report. Reset the watchdog after each accepted event and extend it for forecasted long operations.
 
-- Request the initial scope acknowledgement within 3 minutes as an observation target, not an automatic kill deadline.
-- Set the first substantive checkpoint no earlier than 10 minutes after spawn for ordinary bounded work and no earlier than 15 minutes for complex, multi-file, large-repository, or architecture-heavy implementation.
-- Set later checkpoint intervals to at least 10 minutes. Extend them before known long builds, tests, downloads, indexing, or GUI operations.
-- Reset the next checkpoint deadline whenever Luna provides concrete progress or an explicit blocker.
-
-Before interrupting a child for suspected no progress, perform all of these checks:
+When a watchdog expires, perform one low-frequency no-progress audit:
 
 1. Confirm with the live-agent listing that the child is still non-terminal and identify its exact handle.
 2. Inspect the child thread or available activity record for recent commentary, reasoning-to-tool transitions, tool calls, commands, or other in-scope work. Treat any such recent activity as progress even when files are unchanged.
 3. Inspect owned files, diffs, and objective validation artifacts. Treat absence of file changes as only one signal.
-4. Send one direct checkpoint request to the original child and allow a grace period of at least 5 minutes. Do not create a replacement during this audit.
-5. Repeat the activity and artifact checks after the grace period.
+4. Send one direct checkpoint request to the original child and allow a grace period of at least 5 minutes using one event-capable wait. Do not create a replacement during this audit.
+5. Repeat the activity and artifact checks once after the grace period. Do not start another short polling loop.
 
 Classify the child as no-progress only when both audits show all three conditions: no direct checkpoint, no recent in-scope child-thread/tool activity, and no owned-file or objective-validation progress. If activity visibility is unavailable, state that observability is incomplete and continue waiting or ask the user before interrupting; do not convert missing telemetry into a factual claim of inactivity.
 
 After a confirmed no-progress interruption, verify slot release and prefer a precise follow-up to the same Luna owner when recovery is safe. Re-plan the unit before any replacement, preserve file ownership, and never start a duplicate implementation silently.
-
-For long-running units, require a progress contract in the delegation message: an initial scope acknowledgement, periodic checkpoint evidence (in-scope investigation finding, changed file, command result, objective validation, or explicit blocker), and a final report. A child is not accepted merely because its thread exists or eventually returns text.
 
 When a child reaches a terminal state, inspect its diff and validation evidence, then mark the ledger entry released. The primary must not leave orphaned, unverified, or no-op children running while continuing to spawn others.
 
@@ -122,8 +149,8 @@ When a child reaches a terminal state, inspect its diff and validation evidence,
 2. Resolve product, architecture, interface, safety, and scope decisions before delegation. The primary may directly use Computer Use to determine UI interfaces and interaction contracts.
 3. Define one or more bounded implementation units with objective acceptance criteria.
 4. Select serial or parallel execution using the Parallel Delegation Gate below. Delegate each eligible unit with the child-agent type hard gate above.
-5. Give every child a unique `task_name`, a self-contained Delegation Contract, and the explicit reporting target and checkpoint timings from the Progress visibility gate. Do not edit any file assigned to a running Luna child. While Luna runs, the primary may continue non-overlapping review, planning, investigation, tool operations, and validation, but must not edit Luna-owned files or change shared GUI, device, emulator, or test state on which Luna depends. If work would conflict, serialize access.
-6. Wait for all relevant Luna children to finish, confirm terminal/released state, and require concise implementation and validation reports.
+5. Give every child a unique `task_name`, a self-contained Delegation Contract, and the explicit reporting target and watchdog settings from the event-driven progress protocol. Do not edit any file assigned to a running Luna child. While Luna runs, the primary may continue non-overlapping review, planning, investigation, tool operations, and validation, but must not edit Luna-owned files or change shared GUI, device, emulator, or test state on which Luna depends. If work would conflict, serialize access.
+6. Wait for all relevant Luna children with the event-driven protocol, confirm terminal/released state, and require concise implementation and validation reports.
 7. Inspect each actual diff separately, then evaluate the combined result for correctness, scope, regressions, security, maintainability, and tests.
 8. Run or verify risk-proportionate integration checks. Do not accept Luna summaries as proof when the repository can be inspected directly.
 9. If corrections are needed, send a precise follow-up to the original owner Luna first. For cross-unit or shared-file corrections, re-establish one Luna owner before delegating; never let two Luna children edit the same file. Every follow-up must also forbid spawning or delegating children.
@@ -170,15 +197,17 @@ Compatibility constraints:
 Validation commands:
 Definition of done:
 Progress reporting target:
+Progress protocol: event-driven ACK/CHECKPOINT/BLOCKED; completion through terminal result.
+Sequence origin: 0, increasing independently for this child.
 Initial acknowledgement target:
-First substantive checkpoint deadline:
-Later checkpoint interval:
+Watchdog window:
+Long-operation extension rule:
 Return: changed files, implementation summary, validation results, and residual risks.
 ```
 
 Tell Luna to stop and report back instead of guessing when it discovers a decision not covered by the contract.
 Tell Luna not to spawn or delegate any child agents; all investigation, discovery, planning, decisions, acceptance, and review remain with the primary Sol.
-Tell Luna to send its acknowledgement, checkpoints, blockers, and final handoff to `Progress reporting target` with `collaboration.send_message` when available; ordinary child commentary alone may not wake the primary's mailbox wait.
+Tell Luna to send its acknowledgement, checkpoints, and blockers to `Progress reporting target` with `collaboration.send_message` when available; ordinary child commentary alone may not wake the primary's mailbox wait. Require the final handoff through the normal terminal result and forbid a duplicate `DONE` message.
 
 For each parallel child, also state that other agents are working in the same codebase; it may change only its allowed scope, must not revert, overwrite, or clean up another agent's changes, must stop and report any cross-boundary requirement, and must not spawn or delegate children.
 

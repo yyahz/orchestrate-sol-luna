@@ -113,13 +113,28 @@ Use $orchestrate-sol-luna with Fast Luna to refactor the cache adapter without c
 
 该 skill 对常见的子代理误判和资源泄漏做了防护：
 
-- `wait_agent` 超时只表示主线程没有收到邮箱更新，不等于 Luna 没有工作。
+- Luna 使用带递增 `seq` 的 `ACK`、`CHECKPOINT` 和 `BLOCKED` 事件主动通知主任务；完成状态直接使用子任务最终结果，不重复发送 `DONE`。
+- 主 Sol 在收到事件后立即重新进入长等待：普通任务使用约 10 分钟看门狗，复杂或慢工具任务使用 15–30 分钟，并按已知长操作延长。
+- 正常窗口内禁止 30 秒或 60 秒短轮询、反复询问“完成了吗”、把 `list_agents` 当心跳或重复播报无变化状态。
+- `wait_agent` 看门狗到期只表示主线程没有收到邮箱更新，不等于 Luna 没有工作。
 - 文件读取、搜索、工具调用和具体调查结论都可以构成首次编辑前的有效进展。
-- Luna 应通过 `collaboration.send_message` 将范围确认和检查点直接发送给主任务。
-- 普通任务的首次实质检查点不得早于 10 分钟；复杂任务不得早于 15 分钟。
-- 因疑似无进展而中断前，必须执行两轮活动、消息和文件证据核验，并给予至少 5 分钟宽限期。
+- 看门狗到期后才允许执行一次低频审计；因疑似无进展而中断前，必须核验活动、消息和文件证据，发送一次直接检查点请求，并给予至少 5 分钟宽限期。
 - 无法查看子代理活动时，不得把缺少遥测描述成“假运行”。
 - 中断后必须确认线程槽位释放；恢复时优先继续使用原 Luna，禁止静默复制实现者。
+
+典型事件流：
+
+```text
+Sol spawn Luna
+  → Luna: ACK seq=0
+  → Sol: long wait
+  → Luna: CHECKPOINT seq=1
+  → Sol: long wait
+  → Luna terminal result
+  → Sol reviews diff and validation
+```
+
+只有事件等待能力不可用时才退化为约 1、2、5、10 分钟的指数退避轮询，之后最多每 10 分钟一次。
 
 完整约束和委派契约见 [`SKILL.md`](./SKILL.md)。
 
